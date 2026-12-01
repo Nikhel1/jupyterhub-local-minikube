@@ -1,0 +1,164 @@
+# Local minikube values for the jupyterhub app (from ska-src-aussrc-services-cd/apps/jupyterhub).
+#
+# Differences from production (apps/jupyterhub/values.yaml, OCI/OKE):
+#   - dummy authenticator instead of SKA IAM OAuth (any username/password works)
+#   - `standard` hostpath storage classes instead of oci-bv / oci-bv-retain
+#   - ingress on localhost / jupyterhub.local, no TLS
+#   - chart NetworkPolicies disabled: with the Cilium CNI on this minikube they
+#     block the hub pod's access to the Kubernetes API, which makes every
+#     user-server spawn fail with "TimeoutError: Could not create PVC claim-<user>"
+hub:
+  networkPolicy:
+    enabled: false
+  config:
+    Authenticator:
+      admin_users:
+        - admin
+    JupyterHub:
+      authenticator_class: dummy
+    KubeSpawner:
+      start_timeout: 600
+      http_timeout: 600
+
+  extraConfig:
+    customSpawnerOptions: |
+      def custom_options_form(spawner):
+        profiles = spawner.profile_list or []
+        profiles_html = ""
+        for p in profiles:
+          checked = "checked" if "default" in p and p["default"] else ""
+          profiles_html += f"""
+          <label style="display: block; cursor: pointer; padding: 10px; border-radius: 6px; margin-bottom: 8px; background-color: #f9f9f9; border: 1px solid #ddd;">
+            <input type="radio" name="profile" value="{p['slug']}" {checked} style="margin-right: 10px;" />
+            <span style="font-weight: 600;">{p['display_name']}</span>
+            <span style="color: #555; font-weight: 400;"> - {p['description']}</span>
+          </label>
+          """
+
+        return (
+            f"""
+            <label>Select Image:</label>
+            <select name="image" id="image-select"
+                    onchange="document.getElementById('custom-image-block').style.display = this.value === 'custom' ? 'block' : 'none';">
+              <option value="docker.io/jupyter/minimal-notebook:latest">Minimal notebook</option>
+              <option value="quay.io/jupyter/scipy-notebook:latest">SciPy Notebook</option>
+              <option value="quay.io/jupyter/datascience-notebook:latest">Data Science Notebook</option>
+              <option value="quay.io/jupyter/tensorflow-notebook:latest">TensorFlow Notebook</option>
+              <option value="quay.io/jupyter/pytorch-notebook:latest">PyTorch Notebook</option>
+              <option value="custom">Custom image (public only)</option>
+            </select>
+
+            <br/><br/>
+
+            <div id="custom-image-block" style="display:none;">
+              <label>Custom Image:</label>
+              <input name="custom_image"
+                    placeholder="REGISTRY/NAMESPACE/IMAGE:TAG (public only)"
+                    style="width: 400px;"/>
+              <br/><br/>
+            </div>
+
+            <br/>
+
+            <label>Select resource profile:</label><br/>
+            {profiles_html}
+            """
+        )
+
+      c.KubeSpawner.options_form = custom_options_form
+
+      def options_from_form(form_data, spawner=None):
+        selected = form_data.get('image', [''])[0].strip()
+        custom_image = form_data.get('custom_image', [''])[0].strip()
+
+        if selected == "custom":
+          if not custom_image:
+            raise ValueError("Custom image selected, but no image was specified.")
+          spawner.image = custom_image
+        else:
+          if custom_image:
+            raise ValueError(
+              f"Custom image '{custom_image}' specified but 'Custom image' "
+              "was not selected in the dropdown."
+            )
+          spawner.image = selected
+
+        profile = form_data.get('profile', [None])[0]
+        if profile and spawner.profile_list:
+          for p in spawner.profile_list:
+            if p['slug'] == profile:
+              for key, val in p['kubespawner_override'].items():
+                if key != 'node_selector':  # no labelled nodes on minikube
+                  setattr(spawner, key, val)
+              break
+
+        form_data['profile'] = profile
+        return form_data
+
+      c.KubeSpawner.options_from_form = options_from_form
+
+# Idle culler: stop notebooks left idle for 2 hours
+cull:
+  enabled: true
+  timeout: 7200
+  users: true
+
+proxy:
+  # NetworkPolicies disabled (see hub comment above)
+  chp:
+    networkPolicy:
+      enabled: false
+  traefik:
+    networkPolicy:
+      enabled: false
+  service:
+    type: ClusterIP
+
+ingress:
+  enabled: true
+  ingressClassName: nginx
+  hosts:
+    - localhost
+    - jupyterhub.local
+  # no TLS locally
+
+singleuser:
+  networkPolicy:
+    enabled: false
+  memory:
+    limit: 2G
+    guarantee: 1G
+  cpu:
+    limit: 1
+    guarantee: 0.5
+  storage:
+    type: dynamic
+    dynamic:
+      storageClass: standard
+    capacity: 10Gi
+  defaultUrl: "/lab"
+  extraEnv:
+    JUPYTERHUB_SINGLEUSER_APP: "jupyter_server.serverapp.ServerApp"
+  image:
+    name: docker.io/jupyter/minimal-notebook
+    tag: latest
+  profileList:
+    - display_name: "Micro (1 CPU / 2 GiB)"
+      description: "Light workloads or testing."
+      slug: micro
+      default: true
+      kubespawner_override:
+        cpu_limit: 1
+        cpu_guarantee: 1
+        mem_limit: 2G
+        mem_guarantee: 2G
+    - display_name: "Small (2 CPU / 4 GiB)"
+      description: "Standard development workloads (capped to minikube size)."
+      slug: small
+      kubespawner_override:
+        cpu_limit: 2
+        cpu_guarantee: 1
+        mem_limit: 4G
+        mem_guarantee: 2G
+  cloudMetadata:
+    blockWithIptables: false
