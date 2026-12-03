@@ -1,0 +1,43 @@
+# Argo CD Application for the local JupyterHub service on minikube.
+#
+# Managed by the shared Argo CD instance in the `argocd` namespace (the same
+# one that manages the oci-observability stack). The chart comes from the
+# upstream JupyterHub chart repository (pinned 4.4.4, same version the
+# production Argo CD app pins); the values overlay lives in this repo, so
+# pushing a change to `values-minikube.yaml` on `main` deploys automatically.
+#
+# Bootstrap (once, per cluster):
+#   kubectl -n argocd apply -f application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: jupyterhub
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  sources:
+    # Chart from the upstream JupyterHub Helm repository.
+    - repoURL: https://hub.jupyter.org/helm-chart/
+      chart: jupyterhub
+      targetRevision: 4.4.4
+      helm:
+        # Release name `jhub` keeps resource names identical to the previous
+        # plain-Helm release, so the running stack is adopted in place.
+        releaseName: jhub
+        valueFiles:
+          - $values/values-minikube.yaml
+    # Values overlay from this repository.
+    - repoURL: https://github.com/Nikhel1/jupyterhub-local-minikube.git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: jhub
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
